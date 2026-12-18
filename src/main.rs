@@ -696,7 +696,11 @@ fn execute_screen_agent(
         .map_err(|e| format!("PNG encode error: {e}"))?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
 
-    let sys = "You are ClaudeSky, a desktop AI agent. You see the user's screen. Reply with a JSON object for the next action: {\"action\":\"open_url\",\"url\":\"https://www.youtube.com\"} or {\"action\":\"click\",\"x\":500,\"y\":300} or {\"action\":\"type\",\"text\":\"hello\"} or {\"action\":\"key\",\"key\":\"enter\"} or {\"action\":\"done\",\"message\":\"summary\"}.";
+    let (w, h) = (img.width(), img.height());
+    let sys = format!(
+        "You are ClaudeSky, a desktop AI agent on Windows ({w}x{h} screen). Look at the screenshot and reply with ONLY a JSON object for the next step: \
+        {{\"action\":\"click\",\"x\":500,\"y\":300}} | {{\"action\":\"double_click\",\"x\":500,\"y\":300}} | {{\"action\":\"type\",\"text\":\"hello\"}} | {{\"action\":\"key\",\"key\":\"enter\"}} | {{\"action\":\"done\",\"message\":\"summary\"}}."
+    );
 
     // 2. Call AI Provider
     let reply_text = if provider == AiProvider::Anthropic {
@@ -725,7 +729,7 @@ fn execute_screen_agent(
     } else if provider == AiProvider::GoogleAIStudio {
         let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
         let payload = serde_json::json!({
-            "systemInstruction": { "parts": [{ "text": sys }] },
+            "systemInstruction": { "parts": [{ "text": &sys }] },
             "contents": [{
                 "parts": [
                     { "inline_data": { "mime_type": "image/png", "data": b64 } },
