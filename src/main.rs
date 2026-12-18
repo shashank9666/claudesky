@@ -685,6 +685,14 @@ fn execute_screen_agent(
     task: &str,
 ) -> Result<String, String> {
     let lower = task.to_lowercase();
+    if lower.contains("open chrome") {
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", "chrome"]).spawn();
+        return Ok("Opened Chrome".to_string());
+    }
+    if lower.contains("open notepad") {
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", "notepad"]).spawn();
+        return Ok("Opened Notepad".to_string());
+    }
     if lower.contains("youtube") {
         let url = if let Some(idx) = lower.find("search ") {
             let q = task[idx + 7..].trim().replace(' ', "+");
