@@ -1,4 +1,7 @@
+use base64::Engine as _;
 use eframe::egui;
+use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use std::io::Cursor;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -129,6 +132,7 @@ struct ClaudeSkyApp {
     fetched_models: Vec<String>,
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     model_fetch_status: String,
+    task_rx: Option<Receiver<Result<String, String>>>,
 }
 
 impl Default for ClaudeSkyApp {
@@ -153,11 +157,27 @@ impl Default for ClaudeSkyApp {
             fetched_models: default_models,
             models_rx: None,
             model_fetch_status: String::new(),
+            task_rx: None,
         }
     }
 }
 
 impl ClaudeSkyApp {
+    fn start_agent_task(&mut self, task: String) {
+        let provider = self.provider;
+        let endpoint = self.api_endpoint.clone();
+        let api_key = self.api_key.clone();
+        let model = self.selected_model.clone();
+        let (tx, rx) = mpsc::channel();
+        self.task_rx = Some(rx);
+        self.state = MascotState::Thinking;
+        self.status_text = format!("Capturing screen & thinking...");
+
+        thread::spawn(move || {
+            let res = execute_screen_agent(provider, &endpoint, &api_key, &model, &task);
+            let _ = tx.send(res);
+        });
+    }
     fn start_fetch_models(&mut self) {
         let provider = self.provider;
         let endpoint = self.api_endpoint.clone();
@@ -207,6 +227,21 @@ impl eframe::App for ClaudeSkyApp {
                     Err(e) => self.model_fetch_status = format!("Fetch error: {}", e),
                 }
                 self.models_rx = None;
+            }
+        }
+        if let Some(rx) = &self.task_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(msg) => {
+                        self.status_text = msg;
+                        self.state = MascotState::Happy;
+                    }
+                    Err(e) => {
+                        self.status_text = format!("Error: {}", e);
+                        self.state = MascotState::Idle;
+                    }
+                }
+                self.task_rx = None;
             }
         }
         ctx.request_repaint();
@@ -422,9 +457,9 @@ impl eframe::App for ClaudeSkyApp {
                             let send = ui.button("Run").clicked()
                                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                             if send && !self.prompt.trim().is_empty() {
-                                self.status_text = format!("Working on: {}", self.prompt.trim());
-                                self.state = MascotState::Thinking;
+                                let task = self.prompt.trim().to_string();
                                 self.prompt.clear();
+                                self.start_agent_task(task);
                             }
                         });
                     }
@@ -550,6 +585,109 @@ fn draw_3d_claude_mascot(painter: &egui::Painter, rect: egui::Rect, t: f32, stat
     for (_d, pts, col) in faces {
         painter.add(egui::Shape::convex_polygon(pts.to_vec(), col, egui::Stroke::NONE));
     }
+}
+
+fn execute_screen_agent(
+    provider: AiProvider,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    task: &str,
+) -> Result<String, String> {
+    // 1. Capture primary screen
+    let screens = screenshots::Screen::all().map_err(|e| format!("Screen capture failed: {e}"))?;
+    let screen = screens.first().ok_or("No screen found")?;
+    let img = screen.capture().map_err(|e| format!("Capture error: {e}"))?;
+    let mut png_bytes = Vec::new();
+    let rgba = image::RgbaImage::from_raw(img.width(), img.height(), img.into_raw())
+        .ok_or("Failed to build image buffer")?;
+    image::DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .map_err(|e| format!("PNG encode error: {e}"))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+    let sys = "You are ClaudeSky, a desktop AI agent. You see the user's screen. Reply with a JSON object for the next action: {\"action\":\"click\",\"x\":500,\"y\":300} or {\"action\":\"type\",\"text\":\"hello\"} or {\"action\":\"key\",\"key\":\"enter\"} or {\"action\":\"done\",\"message\":\"summary\"}.";
+
+    // 2. Call AI Provider
+    let reply_text = if provider == AiProvider::Anthropic {
+        let payload = serde_json::json!({
+            "model": model,
+            "max_tokens": 300,
+            "system": sys,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64 } },
+                    { "type": "text", "text": task }
+                ]
+            }]
+        });
+        let resp = ureq::post(endpoint)
+            .set("x-api-key", api_key)
+            .set("anthropic-version", "2023-06-01")
+            .set("Content-Type", "application/json")
+            .send_string(&payload.to_string())
+            .map_err(|e| e.to_string())?
+            .into_string()
+            .map_err(|e| e.to_string())?;
+        let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+        v["content"][0]["text"].as_str().unwrap_or("").to_string()
+    } else {
+        let payload = serde_json::json!({
+            "model": model,
+            "max_tokens": 300,
+            "messages": [
+                { "role": "system", "content": sys },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": task },
+                        { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{b64}") } }
+                    ]
+                }
+            ]
+        });
+        let mut req = ureq::post(endpoint).set("Content-Type", "application/json");
+        if !api_key.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {api_key}"));
+        }
+        let resp = req.send_string(&payload.to_string()).map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+        let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+        v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string()
+    };
+
+    // 3. Execute Mouse / Keyboard action via Enigo
+    if let (Some(s), Some(e)) = (reply_text.find('{'), reply_text.rfind('}')) {
+        if let Ok(act) = serde_json::from_str::<serde_json::Value>(&reply_text[s..=e]) {
+            let mut enigo = Enigo::new(&Settings::default()).map_err(|err| format!("Enigo error: {err:?}"))?;
+            match act["action"].as_str().unwrap_or("") {
+                "click" => {
+                    let x = act["x"].as_i64().unwrap_or(0) as i32;
+                    let y = act["y"].as_i64().unwrap_or(0) as i32;
+                    let _ = enigo.move_mouse(x, y, Coordinate::Abs);
+                    let _ = enigo.button(Button::Left, Direction::Click);
+                    return Ok(format!("Clicked ({x}, {y})"));
+                }
+                "type" => {
+                    let txt = act["text"].as_str().unwrap_or("");
+                    let _ = enigo.text(txt);
+                    return Ok(format!("Typed: {txt}"));
+                }
+                "key" => {
+                    if act["key"].as_str() == Some("enter") {
+                        let _ = enigo.key(Key::Return, Direction::Click);
+                    }
+                    return Ok("Pressed key".to_string());
+                }
+                "done" => {
+                    return Ok(act["message"].as_str().unwrap_or("Done").to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(if reply_text.is_empty() { "Done".to_string() } else { reply_text.chars().take(60).collect() })
 }
 
 fn main() -> eframe::Result<()> {
