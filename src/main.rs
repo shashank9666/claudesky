@@ -406,7 +406,8 @@ fn fetch_provider_models(provider: AiProvider, endpoint: &str, api_key: &str) ->
     if provider == AiProvider::Ollama {
         let ollama_base = base.trim_end_matches("/v1");
         let url = format!("{ollama_base}/api/tags");
-        let resp: serde_json::Value = ureq::get(&url).call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+        let txt = ureq::get(&url).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+        let resp: serde_json::Value = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
         let models = resp["models"]
             .as_array()
             .map(|arr| arr.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect())
@@ -416,7 +417,8 @@ fn fetch_provider_models(provider: AiProvider, endpoint: &str, api_key: &str) ->
 
     if provider == AiProvider::GoogleAIStudio {
         let url = format!("https://generativelanguage.googleapis.com/v1beta/models?key={api_key}");
-        let resp: serde_json::Value = ureq::get(&url).call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+        let txt = ureq::get(&url).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+        let resp: serde_json::Value = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
         let models = resp["models"]
             .as_array()
             .map(|arr| {
@@ -437,7 +439,8 @@ fn fetch_provider_models(provider: AiProvider, endpoint: &str, api_key: &str) ->
             req = req.set("Authorization", &format!("Bearer {api_key}"));
         }
     }
-    let resp: serde_json::Value = req.call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+    let txt = req.call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+    let resp: serde_json::Value = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
     let mut models: Vec<String> = resp["data"]
         .as_array()
         .map(|arr| arr.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect())
