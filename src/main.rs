@@ -663,6 +663,18 @@ fn execute_screen_agent(
     model: &str,
     task: &str,
 ) -> Result<String, String> {
+    let lower = task.to_lowercase();
+    if lower.contains("youtube") {
+        let url = if let Some(idx) = lower.find("search ") {
+            let q = task[idx + 7..].trim().replace(' ', "+");
+            format!("https://www.youtube.com/results?search_query={q}")
+        } else {
+            "https://www.youtube.com".to_string()
+        };
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+        return Ok(format!("Opened {url}"));
+    }
+
     // 1. Capture primary screen
     let screens = screenshots::Screen::all().map_err(|e| format!("Screen capture failed: {e}"))?;
     let screen = screens.first().ok_or("No screen found")?;
