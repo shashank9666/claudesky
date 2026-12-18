@@ -602,7 +602,7 @@ impl Vec3 {
     fn rot_x(self, a: f32) -> Self { let (s, c) = a.sin_cos(); Self::new(self.x, self.y * c - self.z * s, self.y * s + self.z * c) }
 }
 
-fn push_box(faces: &mut Vec<(f32, [egui::Pos2; 4], egui::Color32)>, center: Vec3, half: Vec3, base_color: [u8; 3], yaw: f32, pitch: f32, screen_center: egui::Pos2, scale: f32) {
+fn push_box(faces: &mut Vec<(f32, [egui::Pos2; 4], egui::Color32)>, center: Vec3, half: Vec3, base_color: [u8; 3], yaw: f32, pitch: f32, screen_center: egui::Pos2, scale: f32, layer_bias: f32) {
     let verts = [
         Vec3::new(-half.x, -half.y, -half.z), Vec3::new(half.x, -half.y, -half.z),
         Vec3::new(half.x, half.y, -half.z), Vec3::new(-half.x, half.y, -half.z),
@@ -618,7 +618,7 @@ fn push_box(faces: &mut Vec<(f32, [egui::Pos2; 4], egui::Color32)>, center: Vec3
         if normal.z >= 0.0 { continue; }
         let shade = 0.42 + 0.58 * normal.dot(light_dir).max(0.0);
         let col = egui::Color32::from_rgb((base_color[0] as f32 * shade).min(255.0) as u8, (base_color[1] as f32 * shade).min(255.0) as u8, (base_color[2] as f32 * shade).min(255.0) as u8);
-        let depth = (v0.z + v1.z + v2.z + v3.z) * 0.25;
+        let depth = (v0.z + v1.z + v2.z + v3.z) * 0.25 + layer_bias;
         let proj = |v: Vec3| { let p = 4.2 / (4.2 - v.z); egui::pos2(screen_center.x + v.x * scale * p, screen_center.y - v.y * scale * p) };
         faces.push((depth, [proj(v0), proj(v1), proj(v2), proj(v3)], col));
     }
@@ -640,15 +640,15 @@ fn draw_3d_claude_mascot(painter: &egui::Painter, rect: egui::Rect, t: f32, stat
     for &lz in &[-0.24_f32, 0.24_f32] {
         for (ix, &lx) in [-0.62_f32, -0.21_f32, 0.21_f32, 0.62_f32].iter().enumerate() {
             let step = if (ix + if lz > 0.0 { 1 } else { 0 }) % 2 == 0 { leg_phase * 0.12 } else { -leg_phase * 0.12 };
-            push_box(&mut faces, Vec3::new(lx, -0.68 + step.max(0.0), lz), Vec3::new(0.11, 0.22, 0.11), orange, y_ang, pitch, center, scale);
+            push_box(&mut faces, Vec3::new(lx, -0.68 + step.max(0.0), lz), Vec3::new(0.11, 0.22, 0.11), orange, y_ang, pitch, center, scale, -1.0);
         }
     }
-    push_box(&mut faces, Vec3::new(0.0, bob_y, 0.0), Vec3::new(0.90, 0.56, 0.46), orange, y_ang, pitch, center, scale);
+    push_box(&mut faces, Vec3::new(0.0, bob_y, 0.0), Vec3::new(0.90, 0.56, 0.46), orange, y_ang, pitch, center, scale, 0.0);
     let wave_y = if state == MascotState::Wave { (t * 10.0).sin() * 0.16 + 0.12 } else { 0.0 };
-    push_box(&mut faces, Vec3::new(-1.02, bob_y - 0.04, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale);
-    push_box(&mut faces, Vec3::new(1.02, bob_y - 0.04 + wave_y, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale);
+    push_box(&mut faces, Vec3::new(-1.02, bob_y - 0.04, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale, 0.5);
+    push_box(&mut faces, Vec3::new(1.02, bob_y - 0.04 + wave_y, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale, 0.5);
     for &ex in &[-0.42_f32, 0.42_f32] {
-        push_box(&mut faces, Vec3::new(ex, bob_y + 0.06, 0.51), Vec3::new(0.07, 0.13 * eye_sy, 0.05), eye_col, y_ang, pitch, center, scale);
+        push_box(&mut faces, Vec3::new(ex, bob_y + 0.06, 0.51), Vec3::new(0.07, 0.13 * eye_sy, 0.05), eye_col, y_ang, pitch, center, scale, 2.0);
     }
     faces.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     for (_d, pts, col) in faces {
