@@ -147,8 +147,6 @@ struct SkyConfig {
     selected_model: String,
     bg_opacity: u8,
     always_on_top: bool,
-    voice_active: bool,
-    voice_paused: bool,
 }
 
 impl Default for SkyConfig {
