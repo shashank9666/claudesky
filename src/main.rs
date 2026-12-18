@@ -753,11 +753,21 @@ fn execute_screen_agent(
                     return Ok(format!("Opened {url}"));
                 }
                 "click" => {
-                    let x = act["x"].as_i64().unwrap_or(0) as i32;
-                    let y = act["y"].as_i64().unwrap_or(0) as i32;
-                    let _ = enigo.move_mouse(x, y, Coordinate::Abs);
+                    let tx = act["x"].as_i64().unwrap_or(0) as i32;
+                    let ty = act["y"].as_i64().unwrap_or(0) as i32;
+                    if let Ok((sx, sy)) = enigo.location() {
+                        for step in 1..=15 {
+                            let t = step as f32 / 15.0;
+                            let cx = sx + ((tx - sx) as f32 * t) as i32;
+                            let cy = sy + ((ty - sy) as f32 * t) as i32;
+                            let _ = enigo.move_mouse(cx, cy, Coordinate::Abs);
+                            std::thread::sleep(std::time::Duration::from_millis(12));
+                        }
+                    } else {
+                        let _ = enigo.move_mouse(tx, ty, Coordinate::Abs);
+                    }
                     let _ = enigo.button(Button::Left, Direction::Click);
-                    return Ok(format!("Clicked ({x}, {y})"));
+                    return Ok(format!("Clicked ({tx}, {ty})"));
                 }
                 "type" => {
                     let txt = act["text"].as_str().unwrap_or("");
