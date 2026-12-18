@@ -652,7 +652,7 @@ fn draw_3d_claude_mascot(painter: &egui::Painter, rect: egui::Rect, t: f32, stat
     }
     faces.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     for (_d, pts, col) in faces {
-        painter.add(egui::Shape::convex_polygon(pts.to_vec(), col, egui::Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(pts.to_vec(), col, egui::Stroke::new(3.0, col)));
     }
 }
 
