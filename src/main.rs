@@ -599,7 +599,7 @@ fn push_box(faces: &mut Vec<(f32, [egui::Pos2; 4], egui::Color32)>, center: Vec3
     for q in quads {
         let (v0, v1, v2, v3) = (transformed[q[0]], transformed[q[1]], transformed[q[2]], transformed[q[3]]);
         let normal = v1.sub(v0).cross(v2.sub(v0)).norm();
-        if normal.z <= 0.0 { continue; }
+        if normal.z >= 0.0 { continue; }
         let shade = 0.42 + 0.58 * normal.dot(light_dir).max(0.0);
         let col = egui::Color32::from_rgb((base_color[0] as f32 * shade).min(255.0) as u8, (base_color[1] as f32 * shade).min(255.0) as u8, (base_color[2] as f32 * shade).min(255.0) as u8);
         let depth = (v0.z + v1.z + v2.z + v3.z) * 0.25;
