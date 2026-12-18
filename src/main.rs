@@ -297,6 +297,29 @@ impl eframe::App for ClaudeSkyApp {
         }
         ctx.request_repaint();
 
+        if self.task_rx.is_some() {
+            let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("screen_capture_glow"),
+                egui::ViewportBuilder::default()
+                    .with_position(egui::pos2(0.0, 0.0))
+                    .with_inner_size(monitor)
+                    .with_decorations(false)
+                    .with_transparent(true)
+                    .with_always_on_top()
+                    .with_mouse_passthrough(true),
+                |ctx, _class| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::none()
+                                .fill(egui::Color32::TRANSPARENT)
+                                .stroke(egui::Stroke::new(6.0_f32, egui::Color32::from_rgba_unmultiplied(10, 132, 255, 200))),
+                        )
+                        .show(ctx, |_ui| {});
+                },
+            );
+        }
+
         let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = egui::vec2(8.0, 10.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
