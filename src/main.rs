@@ -309,8 +309,12 @@ impl eframe::App for ClaudeSkyApp {
             if let Ok(res) = rx.try_recv() {
                 match res {
                     Ok(msg) => {
+                        self.state = if msg.starts_with("Done:") {
+                            MascotState::Happy
+                        } else {
+                            MascotState::Idle
+                        };
                         self.status_text = msg;
-                        self.state = MascotState::Happy;
                     }
                     Err(e) => {
                         self.status_text = format!("Error: {}", e);
@@ -346,7 +350,7 @@ impl eframe::App for ClaudeSkyApp {
             .inner_margin(egui::Margin::symmetric(20.0, 16.0));
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none())
+            .frame(egui::Frame::none().inner_margin(egui::Margin::same(4.0)))
             .show(ctx, |ui| {
                 panel_frame.show(ui, |ui| {
                     let header = ui.horizontal(|ui| {
@@ -525,7 +529,11 @@ impl eframe::App for ClaudeSkyApp {
                                         let ps = "Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(8)); if ($res) { Write-Output $res.Text }";
                                         let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", ps]).output();
                                         let msg = match out {
-                                            Ok(o) => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+                                            Ok(o) => {
+                                                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                                                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                                                if s.is_empty() && !err.is_empty() { Err(err) } else { Ok(s) }
+                                            }
                                             Err(e) => Err(e.to_string()),
                                         };
                                         let _ = tx.send(msg);
@@ -809,7 +817,7 @@ fn execute_screen_agent(
                     return Ok("Pressed key".to_string());
                 }
                 "done" => {
-                    return Ok(act["message"].as_str().unwrap_or("Done").to_string());
+                    return Ok(format!("Done: {}", act["message"].as_str().unwrap_or("Completed")));
                 }
                 _ => {}
             }
