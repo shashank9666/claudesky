@@ -439,12 +439,8 @@ impl eframe::App for ClaudeSkyApp {
                                 if ui.small_button("Center").clicked() { self.snap_to(ctx, "center"); }
                                 if ui.small_button("Right").clicked() { self.snap_to(ctx, "right"); }
                             });
-                            ui.add_space(6.0);
-                            if ui.button("Save config.json").clicked() {
-                                save_config(self);
-                                self.model_fetch_status = "Saved to config.json".to_string();
-                            }
                         });
+                        save_config(self);
                         return;
                     }
 
