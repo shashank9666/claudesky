@@ -1,6 +1,8 @@
 use base64::Engine as _;
 use eframe::egui;
 use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use serde::{Deserialize, Serialize};
+use std::fs;
 use std::io::Cursor;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -26,7 +28,7 @@ impl MascotState {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum AiProvider {
     Anthropic,
     OpenAI,
@@ -135,9 +137,54 @@ struct ClaudeSkyApp {
     task_rx: Option<Receiver<Result<String, String>>>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct SkyConfig {
+    provider: AiProvider,
+    api_endpoint: String,
+    api_key: String,
+    selected_model: String,
+    bg_opacity: u8,
+    always_on_top: bool,
+}
+
+impl Default for SkyConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProvider::Anthropic,
+            api_endpoint: AiProvider::Anthropic.default_endpoint().to_string(),
+            api_key: String::new(),
+            selected_model: AiProvider::Anthropic.models()[0].to_string(),
+            bg_opacity: 240,
+            always_on_top: true,
+        }
+    }
+}
+
+fn load_config() -> SkyConfig {
+    fs::read_to_string("config.json")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_config(app: &ClaudeSkyApp) {
+    let cfg = SkyConfig {
+        provider: app.provider,
+        api_endpoint: app.api_endpoint.clone(),
+        api_key: app.api_key.clone(),
+        selected_model: app.selected_model.clone(),
+        bg_opacity: app.bg_opacity,
+        always_on_top: app.always_on_top,
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+        let _ = fs::write("config.json", json);
+    }
+}
+
 impl Default for ClaudeSkyApp {
     fn default() -> Self {
-        let default_models: Vec<String> = AiProvider::Anthropic.models().iter().map(|s| s.to_string()).collect();
+        let cfg = load_config();
+        let default_models: Vec<String> = cfg.provider.models().iter().map(|s| s.to_string()).collect();
         Self {
             state: MascotState::Idle,
             prompt: String::new(),
@@ -147,13 +194,13 @@ impl Default for ClaudeSkyApp {
             time: 0.0,
             yaw: 0.35,
             pitch: 0.20,
-            bg_opacity: 235,
-            always_on_top: true,
-            provider: AiProvider::Anthropic,
-            api_endpoint: AiProvider::Anthropic.default_endpoint().to_string(),
-            api_key: String::new(),
+            bg_opacity: cfg.bg_opacity,
+            always_on_top: cfg.always_on_top,
+            provider: cfg.provider,
+            api_endpoint: cfg.api_endpoint,
+            api_key: cfg.api_key,
             show_api_key: false,
-            selected_model: default_models[0].clone(),
+            selected_model: cfg.selected_model,
             fetched_models: default_models,
             models_rx: None,
             model_fetch_status: String::new(),
@@ -258,7 +305,7 @@ impl eframe::App for ClaudeSkyApp {
         ctx.set_style(style);
 
         let panel_frame = egui::Frame::none()
-            .fill(egui::Color32::from_rgba_unmultiplied(24, 25, 32, self.bg_opacity.min(205)))
+            .fill(egui::Color32::from_rgba_unmultiplied(24, 25, 32, self.bg_opacity))
             .rounding(egui::Rounding::same(22.0))
             .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36)))
             .inner_margin(egui::Margin::symmetric(20.0, 16.0));
@@ -386,6 +433,11 @@ impl eframe::App for ClaudeSkyApp {
                                 if ui.small_button("Center").clicked() { self.snap_to(ctx, "center"); }
                                 if ui.small_button("Right").clicked() { self.snap_to(ctx, "right"); }
                             });
+                            ui.add_space(6.0);
+                            if ui.button("Save config.json").clicked() {
+                                save_config(self);
+                                self.model_fetch_status = "Saved to config.json".to_string();
+                            }
                         });
                         return;
                     }
