@@ -688,15 +688,15 @@ fn execute_screen_agent(
     let screens = screenshots::Screen::all().map_err(|e| format!("Screen capture failed: {e}"))?;
     let screen = screens.first().ok_or("No screen found")?;
     let img = screen.capture().map_err(|e| format!("Capture error: {e}"))?;
+    let (w, h) = (img.width(), img.height());
     let mut png_bytes = Vec::new();
-    let rgba = image::RgbaImage::from_raw(img.width(), img.height(), img.into_raw())
+    let rgba = image::RgbaImage::from_raw(w, h, img.into_raw())
         .ok_or("Failed to build image buffer")?;
     image::DynamicImage::ImageRgba8(rgba)
         .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
         .map_err(|e| format!("PNG encode error: {e}"))?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
 
-    let (w, h) = (img.width(), img.height());
     let sys = format!(
         "You are ClaudeSky, a desktop AI agent on Windows ({w}x{h} screen). Look at the screenshot and reply with ONLY a JSON object for the next step: \
         {{\"action\":\"click\",\"x\":500,\"y\":300}} | {{\"action\":\"double_click\",\"x\":500,\"y\":300}} | {{\"action\":\"type\",\"text\":\"hello\"}} | {{\"action\":\"key\",\"key\":\"enter\"}} | {{\"action\":\"done\",\"message\":\"summary\"}}."
