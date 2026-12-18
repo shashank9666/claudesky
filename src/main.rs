@@ -137,6 +137,7 @@ struct ClaudeSkyApp {
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     model_fetch_status: String,
     task_rx: Option<Receiver<Result<String, String>>>,
+    voice_rx: Option<Receiver<Result<String, String>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,6 +210,7 @@ impl Default for ClaudeSkyApp {
             models_rx: None,
             model_fetch_status: String::new(),
             task_rx: None,
+            voice_rx: None,
         }
     }
 }
@@ -278,6 +280,29 @@ impl eframe::App for ClaudeSkyApp {
                     Err(e) => self.model_fetch_status = format!("Fetch error: {}", e),
                 }
                 self.models_rx = None;
+            }
+        }
+        if let Some(rx) = &self.voice_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.voice_rx = None;
+                if self.voice_active && !self.voice_paused {
+                    match res {
+                        Ok(txt) if !txt.trim().is_empty() => {
+                            self.voice_active = false;
+                            self.start_agent_task(txt.trim().to_string());
+                        }
+                        Ok(_) => {
+                            self.voice_active = false;
+                            self.state = MascotState::Idle;
+                            self.status_text = "No speech detected".to_string();
+                        }
+                        Err(e) => {
+                            self.voice_active = false;
+                            self.state = MascotState::Idle;
+                            self.status_text = format!("Voice error: {e}");
+                        }
+                    }
+                }
             }
         }
         if let Some(rx) = &self.task_rx {
@@ -516,7 +541,18 @@ impl eframe::App for ClaudeSkyApp {
                                     self.voice_active = true;
                                     self.voice_paused = false;
                                     self.state = MascotState::Thinking;
-                                    self.status_text = "Listening (Voice)...".to_string();
+                                    self.status_text = "Listening (speak now)...".to_string();
+                                    let (tx, rx) = mpsc::channel();
+                                    self.voice_rx = Some(rx);
+                                    thread::spawn(move || {
+                                        let ps = "Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToDefaultAudioDevice(); $res = $r.Recognize([TimeSpan]::FromSeconds(8)); if ($res) { Write-Output $res.Text }";
+                                        let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", ps]).output();
+                                        let msg = match out {
+                                            Ok(o) => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+                                            Err(e) => Err(e.to_string()),
+                                        };
+                                        let _ = tx.send(msg);
+                                    });
                                 }
                             } else {
                                 let p_lbl = if self.voice_paused { "Resume" } else { "Pause" };
