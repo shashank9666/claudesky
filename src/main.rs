@@ -100,7 +100,7 @@ impl AiProvider {
         match self {
             AiProvider::Anthropic => &["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022"],
             AiProvider::OpenAI => &["gpt-4o", "gpt-4o-mini", "o3-mini"],
-            AiProvider::GoogleAIStudio => &["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
+            AiProvider::GoogleAIStudio => &["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"],
             AiProvider::OpenRouter => &["anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro", "deepseek/deepseek-r1"],
             AiProvider::NvidiaNIM => &["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1", "nvidia/llama-3.1-nemotron-70b-instruct"],
             AiProvider::Groq => &["llama-3.3-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it"],
@@ -680,7 +680,7 @@ fn execute_screen_agent(
         let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
         v["content"][0]["text"].as_str().unwrap_or("").to_string()
     } else if provider == AiProvider::GoogleAIStudio {
-        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}");
+        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
         let payload = serde_json::json!({
             "systemInstruction": { "parts": [{ "text": sys }] },
             "contents": [{
@@ -691,6 +691,7 @@ fn execute_screen_agent(
             }]
         });
         let resp = ureq::post(&url)
+            .set("x-goog-api-key", api_key)
             .set("Content-Type", "application/json")
             .send_string(&payload.to_string())
             .map_err(|e| e.to_string())?
