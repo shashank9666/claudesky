@@ -125,6 +125,8 @@ struct ClaudeSkyApp {
     pitch: f32,
     bg_opacity: u8,
     always_on_top: bool,
+    voice_active: bool,
+    voice_paused: bool,
     // AI Provider Config
     provider: AiProvider,
     api_endpoint: String,
@@ -145,6 +147,8 @@ struct SkyConfig {
     selected_model: String,
     bg_opacity: u8,
     always_on_top: bool,
+    voice_active: bool,
+    voice_paused: bool,
 }
 
 impl Default for SkyConfig {
@@ -196,6 +200,8 @@ impl Default for ClaudeSkyApp {
             pitch: 0.20,
             bg_opacity: cfg.bg_opacity,
             always_on_top: cfg.always_on_top,
+            voice_active: false,
+            voice_paused: false,
             provider: cfg.provider,
             api_endpoint: cfg.api_endpoint,
             api_key: cfg.api_key,
@@ -305,13 +311,13 @@ impl eframe::App for ClaudeSkyApp {
         ctx.set_style(style);
 
         let border_stroke = if self.task_rx.is_some() {
-            egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(255, 138, 76))
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(10, 132, 255))
         } else {
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36))
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 90))
         };
 
         let panel_frame = egui::Frame::none()
-            .fill(egui::Color32::from_rgba_unmultiplied(24, 25, 32, self.bg_opacity))
+            .fill(egui::Color32::from_rgba_unmultiplied(28, 30, 34, self.bg_opacity))
             .rounding(egui::Rounding::same(22.0))
             .stroke(border_stroke)
             .inner_margin(egui::Margin::symmetric(20.0, 16.0));
@@ -499,9 +505,25 @@ impl eframe::App for ClaudeSkyApp {
                                     .hint_text("Ask ClaudeSky to do a task...")
                                     .desired_width(ui.available_width() - 98.0),
                             );
-                            if ui.button("Voice").clicked() {
-                                self.state = MascotState::Thinking;
-                                self.status_text = "Listening (Voice)...".to_string();
+                            if !self.voice_active {
+                                if ui.button("Voice").clicked() {
+                                    self.voice_active = true;
+                                    self.voice_paused = false;
+                                    self.state = MascotState::Thinking;
+                                    self.status_text = "Listening (Voice)...".to_string();
+                                }
+                            } else {
+                                let p_lbl = if self.voice_paused { "Resume" } else { "Pause" };
+                                if ui.button(p_lbl).clicked() {
+                                    self.voice_paused = !self.voice_paused;
+                                    self.status_text = if self.voice_paused { "Voice Paused".to_string() } else { "Listening (Voice)...".to_string() };
+                                }
+                                if ui.button("Stop").clicked() {
+                                    self.voice_active = false;
+                                    self.voice_paused = false;
+                                    self.state = MascotState::Idle;
+                                    self.status_text = "Ready".to_string();
+                                }
                             }
                             let send = ui.button("Run").clicked()
                                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -628,7 +650,7 @@ fn draw_3d_claude_mascot(painter: &egui::Painter, rect: egui::Rect, t: f32, stat
     push_box(&mut faces, Vec3::new(-1.02, bob_y - 0.04, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale);
     push_box(&mut faces, Vec3::new(1.02, bob_y - 0.04 + wave_y, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale);
     for &ex in &[-0.42_f32, 0.42_f32] {
-        push_box(&mut faces, Vec3::new(ex, bob_y + 0.06, 0.48), Vec3::new(0.07, 0.13 * eye_sy, 0.04), eye_col, y_ang, pitch, center, scale);
+        push_box(&mut faces, Vec3::new(ex, bob_y + 0.06, 0.51), Vec3::new(0.07, 0.13 * eye_sy, 0.05), eye_col, y_ang, pitch, center, scale);
     }
     faces.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     for (_d, pts, col) in faces {
