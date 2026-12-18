@@ -500,11 +500,6 @@ impl eframe::App for ClaudeSkyApp {
                             if ui.button("Voice").clicked() {
                                 self.state = MascotState::Thinking;
                                 self.status_text = "Listening (Voice)...".to_string();
-                                thread::spawn(|| {
-                                    let _ = std::process::Command::new("powershell")
-                                        .args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak('ClaudeSky is listening')"])
-                                        .output();
-                                });
                             }
                             let send = ui.button("Run").clicked()
                                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
