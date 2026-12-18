@@ -679,6 +679,25 @@ fn execute_screen_agent(
             .map_err(|e| e.to_string())?;
         let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
         v["content"][0]["text"].as_str().unwrap_or("").to_string()
+    } else if provider == AiProvider::GoogleAIStudio {
+        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}");
+        let payload = serde_json::json!({
+            "systemInstruction": { "parts": [{ "text": sys }] },
+            "contents": [{
+                "parts": [
+                    { "inline_data": { "mime_type": "image/png", "data": b64 } },
+                    { "text": task }
+                ]
+            }]
+        });
+        let resp = ureq::post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&payload.to_string())
+            .map_err(|e| e.to_string())?
+            .into_string()
+            .map_err(|e| e.to_string())?;
+        let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+        v["candidates"][0]["content"]["parts"][0]["text"].as_str().unwrap_or("").to_string()
     } else {
         let payload = serde_json::json!({
             "model": model,
