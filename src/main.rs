@@ -25,18 +25,49 @@ impl MascotState {
 enum AiProvider {
     Anthropic,
     OpenAI,
-    Gemini,
+    GoogleAIStudio,
+    OpenRouter,
+    NvidiaNIM,
+    Groq,
+    TogetherAI,
+    DeepSeek,
+    Mistral,
     Ollama,
+    LMStudio,
     Custom,
 }
 
 impl AiProvider {
+    fn all() -> &'static [AiProvider] {
+        &[
+            AiProvider::Anthropic,
+            AiProvider::OpenAI,
+            AiProvider::GoogleAIStudio,
+            AiProvider::OpenRouter,
+            AiProvider::NvidiaNIM,
+            AiProvider::Groq,
+            AiProvider::TogetherAI,
+            AiProvider::DeepSeek,
+            AiProvider::Mistral,
+            AiProvider::Ollama,
+            AiProvider::LMStudio,
+            AiProvider::Custom,
+        ]
+    }
+
     fn name(self) -> &'static str {
         match self {
             AiProvider::Anthropic => "Anthropic",
             AiProvider::OpenAI => "OpenAI",
-            AiProvider::Gemini => "Gemini",
+            AiProvider::GoogleAIStudio => "Google AI Studio",
+            AiProvider::OpenRouter => "OpenRouter",
+            AiProvider::NvidiaNIM => "NVIDIA NIM",
+            AiProvider::Groq => "Groq",
+            AiProvider::TogetherAI => "Together AI",
+            AiProvider::DeepSeek => "DeepSeek",
+            AiProvider::Mistral => "Mistral",
             AiProvider::Ollama => "Ollama (Local)",
+            AiProvider::LMStudio => "LM Studio (Local)",
             AiProvider::Custom => "Custom Provider",
         }
     }
@@ -45,8 +76,15 @@ impl AiProvider {
         match self {
             AiProvider::Anthropic => "https://api.anthropic.com/v1/messages",
             AiProvider::OpenAI => "https://api.openai.com/v1/chat/completions",
-            AiProvider::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            AiProvider::GoogleAIStudio => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            AiProvider::OpenRouter => "https://openrouter.ai/api/v1/chat/completions",
+            AiProvider::NvidiaNIM => "https://integrate.api.nvidia.com/v1/chat/completions",
+            AiProvider::Groq => "https://api.groq.com/openai/v1/chat/completions",
+            AiProvider::TogetherAI => "https://api.together.xyz/v1/chat/completions",
+            AiProvider::DeepSeek => "https://api.deepseek.com/v1/chat/completions",
+            AiProvider::Mistral => "https://api.mistral.ai/v1/chat/completions",
             AiProvider::Ollama => "http://localhost:11434/v1/chat/completions",
+            AiProvider::LMStudio => "http://localhost:1234/v1/chat/completions",
             AiProvider::Custom => "https://your-endpoint.example.com/v1/chat/completions",
         }
     }
@@ -55,8 +93,15 @@ impl AiProvider {
         match self {
             AiProvider::Anthropic => &["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022"],
             AiProvider::OpenAI => &["gpt-4o", "gpt-4o-mini", "o3-mini"],
-            AiProvider::Gemini => &["gemini-2.5-pro", "gemini-2.5-flash"],
+            AiProvider::GoogleAIStudio => &["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
+            AiProvider::OpenRouter => &["anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro", "deepseek/deepseek-r1"],
+            AiProvider::NvidiaNIM => &["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1", "nvidia/llama-3.1-nemotron-70b-instruct"],
+            AiProvider::Groq => &["llama-3.3-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it"],
+            AiProvider::TogetherAI => &["meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-Coder-32B-Instruct"],
+            AiProvider::DeepSeek => &["deepseek-chat", "deepseek-reasoner"],
+            AiProvider::Mistral => &["mistral-large-latest", "codestral-latest"],
             AiProvider::Ollama => &["llama3.2", "qwen2.5-coder", "deepseek-r1"],
+            AiProvider::LMStudio => &["local-model"],
             AiProvider::Custom => &[],
         }
     }
@@ -175,13 +220,7 @@ impl eframe::App for ClaudeSkyApp {
                                 egui::ComboBox::from_id_salt("provider_combo")
                                     .selected_text(self.provider.name())
                                     .show_ui(ui, |ui| {
-                                        for p in [
-                                            AiProvider::Anthropic,
-                                            AiProvider::OpenAI,
-                                            AiProvider::Gemini,
-                                            AiProvider::Ollama,
-                                            AiProvider::Custom,
-                                        ] {
+                                        for &p in AiProvider::all() {
                                             if ui.selectable_value(&mut self.provider, p, p.name()).changed() {
                                                 self.api_endpoint = p.default_endpoint().to_string();
                                                 if let Some(first) = p.models().first() {
