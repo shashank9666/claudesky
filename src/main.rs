@@ -1,4 +1,6 @@
 use eframe::egui;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MascotState {
@@ -122,10 +124,14 @@ struct ClaudeSkyApp {
     api_key: String,
     show_api_key: bool,
     selected_model: String,
+    fetched_models: Vec<String>,
+    models_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    model_fetch_status: String,
 }
 
 impl Default for ClaudeSkyApp {
     fn default() -> Self {
+        let default_models: Vec<String> = AiProvider::Anthropic.models().iter().map(|s| s.to_string()).collect();
         Self {
             state: MascotState::Idle,
             prompt: String::new(),
@@ -139,12 +145,28 @@ impl Default for ClaudeSkyApp {
             api_endpoint: AiProvider::Anthropic.default_endpoint().to_string(),
             api_key: String::new(),
             show_api_key: false,
-            selected_model: AiProvider::Anthropic.models()[0].to_string(),
+            selected_model: default_models[0].clone(),
+            fetched_models: default_models,
+            models_rx: None,
+            model_fetch_status: String::new(),
         }
     }
 }
 
 impl ClaudeSkyApp {
+    fn start_fetch_models(&mut self) {
+        let provider = self.provider;
+        let endpoint = self.api_endpoint.clone();
+        let api_key = self.api_key.clone();
+        let (tx, rx) = mpsc::channel();
+        self.models_rx = Some(rx);
+        self.model_fetch_status = "Fetching models...".to_string();
+
+        thread::spawn(move || {
+            let res = fetch_provider_models(provider, &endpoint, &api_key);
+            let _ = tx.send(res);
+        });
+    }
     fn snap_to(&self, ctx: &egui::Context, pos_mode: &str) {
         let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
         let win_size = ctx.input(|i| i.viewport().outer_rect.map(|r| r.size())).unwrap_or(egui::vec2(360.0, 320.0));
@@ -167,6 +189,22 @@ impl eframe::App for ClaudeSkyApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.time += ctx.input(|i| i.unstable_dt).min(0.05);
+        if let Some(rx) = &self.models_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(models) if !models.is_empty() => {
+                        self.model_fetch_status = format!("Loaded {} models", models.len());
+                        self.fetched_models = models;
+                        if !self.fetched_models.contains(&self.selected_model) {
+                            self.selected_model = self.fetched_models[0].clone();
+                        }
+                    }
+                    Ok(_) => self.model_fetch_status = "No models returned".to_string(),
+                    Err(e) => self.model_fetch_status = format!("Fetch error: {}", e),
+                }
+                self.models_rx = None;
+            }
+        }
         ctx.request_repaint();
 
         let panel_frame = egui::Frame::none()
@@ -223,8 +261,10 @@ impl eframe::App for ClaudeSkyApp {
                                         for &p in AiProvider::all() {
                                             if ui.selectable_value(&mut self.provider, p, p.name()).changed() {
                                                 self.api_endpoint = p.default_endpoint().to_string();
-                                                if let Some(first) = p.models().first() {
-                                                    self.selected_model = (*first).to_string();
+                                                self.fetched_models = p.models().iter().map(|s| s.to_string()).collect();
+                                                self.model_fetch_status.clear();
+                                                if let Some(first) = self.fetched_models.first() {
+                                                    self.selected_model = first.clone();
                                                 } else {
                                                     self.selected_model = "custom-model".to_string();
                                                 }
@@ -233,21 +273,28 @@ impl eframe::App for ClaudeSkyApp {
                                     });
                             });
 
-                            // Model selector
+                            // Model selector + Fetch live models
                             ui.horizontal(|ui| {
                                 ui.label("Model:");
-                                if self.provider == AiProvider::Custom {
-                                    ui.add(egui::TextEdit::singleline(&mut self.selected_model).desired_width(ui.available_width()));
+                                if self.provider == AiProvider::Custom && self.fetched_models.is_empty() {
+                                    ui.add(egui::TextEdit::singleline(&mut self.selected_model).desired_width(ui.available_width() - 55.0));
                                 } else {
                                     egui::ComboBox::from_id_salt("model_combo")
                                         .selected_text(&self.selected_model)
+                                        .width(ui.available_width() - 105.0)
                                         .show_ui(ui, |ui| {
-                                            for m in self.provider.models() {
-                                                ui.selectable_value(&mut self.selected_model, (*m).to_string(), *m);
+                                            for m in &self.fetched_models {
+                                                ui.selectable_value(&mut self.selected_model, m.clone(), m);
                                             }
                                         });
                                 }
+                                if ui.small_button("Fetch").clicked() {
+                                    self.start_fetch_models();
+                                }
                             });
+                            if !self.model_fetch_status.is_empty() {
+                                ui.label(egui::RichText::new(&self.model_fetch_status).size(10.5).color(egui::Color32::from_rgb(160, 210, 160)));
+                            }
 
                             // Custom / Endpoint URL
                             ui.label(egui::RichText::new("Endpoint URL:").size(11.0).color(egui::Color32::GRAY));
@@ -348,6 +395,55 @@ impl eframe::App for ClaudeSkyApp {
                 });
             });
     }
+}
+
+fn fetch_provider_models(provider: AiProvider, endpoint: &str, api_key: &str) -> Result<Vec<String>, String> {
+    let base = endpoint
+        .trim_end_matches("/chat/completions")
+        .trim_end_matches("/messages")
+        .trim_end_matches('/');
+
+    if provider == AiProvider::Ollama {
+        let ollama_base = base.trim_end_matches("/v1");
+        let url = format!("{ollama_base}/api/tags");
+        let resp: serde_json::Value = ureq::get(&url).call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+        let models = resp["models"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        return Ok(models);
+    }
+
+    if provider == AiProvider::GoogleAIStudio {
+        let url = format!("https://generativelanguage.googleapis.com/v1beta/models?key={api_key}");
+        let resp: serde_json::Value = ureq::get(&url).call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+        let models = resp["models"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["name"].as_str().map(|s| s.trim_start_matches("models/").to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(models);
+    }
+
+    let url = format!("{base}/models");
+    let mut req = ureq::get(&url);
+    if !api_key.is_empty() {
+        if provider == AiProvider::Anthropic {
+            req = req.set("x-api-key", api_key).set("anthropic-version", "2023-06-01");
+        } else {
+            req = req.set("Authorization", &format!("Bearer {api_key}"));
+        }
+    }
+    let resp: serde_json::Value = req.call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+    let mut models: Vec<String> = resp["data"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    models.sort();
+    Ok(models)
 }
 
 fn main() -> eframe::Result<()> {
