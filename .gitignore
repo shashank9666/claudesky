@@ -1,2 +1,4 @@
 /target/
 *.blend1
+
+.env

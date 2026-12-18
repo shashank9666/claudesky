@@ -643,6 +643,7 @@ dependencies = [
  "enigo",
  "image 0.25.10",
  "screenshots",
+ "serde",
  "serde_json",
  "ureq",
 ]

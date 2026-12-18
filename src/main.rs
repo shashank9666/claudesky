@@ -1,3 +1,9 @@
+mod agent;
+mod commands;
+mod guard;
+mod overlay;
+
+use agent::{run_agent_loop, ActionExecutor, AgentBackend, ScreenFrame};
 use base64::Engine as _;
 use eframe::egui;
 use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
@@ -8,6 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 enum MascotState {
     Idle,
     Walk,
@@ -116,6 +123,7 @@ impl AiProvider {
 
 struct ClaudeSkyApp {
     state: MascotState,
+    glow_overlay: overlay::GlowOverlay,
     prompt: String,
     status_text: String,
     pip_compact: bool,
@@ -190,6 +198,7 @@ impl Default for ClaudeSkyApp {
         let default_models: Vec<String> = cfg.provider.models().iter().map(|s| s.to_string()).collect();
         Self {
             state: MascotState::Idle,
+            glow_overlay: overlay::GlowOverlay::new(),
             prompt: String::new(),
             status_text: "Ready".to_string(),
             pip_compact: false,
@@ -266,6 +275,12 @@ impl eframe::App for ClaudeSkyApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.time += ctx.input(|i| i.unstable_dt).min(0.05);
+        if self.state == MascotState::Thinking {
+            self.glow_overlay.start();
+            ctx.request_repaint();
+        } else {
+            self.glow_overlay.stop();
+        }
         if let Some(rx) = &self.models_rx {
             if let Ok(res) = rx.try_recv() {
                 match res {
@@ -685,6 +700,209 @@ fn draw_3d_claude_mascot(painter: &egui::Painter, rect: egui::Rect, t: f32, stat
     }
 }
 
+struct LiveBackend<'a> {
+    provider: AiProvider,
+    endpoint: &'a str,
+    api_key: &'a str,
+    model: &'a str,
+}
+
+impl<'a> AgentBackend for LiveBackend<'a> {
+    fn capture_screen(&self) -> Result<ScreenFrame, String> {
+        let screens = screenshots::Screen::all().map_err(|e| format!("Screen capture failed: {e}"))?;
+        let screen = screens.first().ok_or("No screen found")?;
+        let img = screen.capture().map_err(|e| format!("Capture error: {e}"))?;
+        let (w, h) = (img.width(), img.height());
+        let mut png_bytes = Vec::new();
+        let rgba = image::RgbaImage::from_raw(w, h, img.into_raw())
+            .ok_or("Failed to build image buffer")?;
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .map_err(|e| format!("PNG encode error: {e}"))?;
+        let base64_png = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+        Ok(ScreenFrame {
+            width: w,
+            height: h,
+            base64_png,
+        })
+    }
+
+    fn next_action(&mut self, sys: &str, user_prompt: &str, frame: &ScreenFrame) -> Result<String, String> {
+        let b64 = &frame.base64_png;
+        if self.provider == AiProvider::Anthropic {
+            let payload = serde_json::json!({
+                "model": self.model,
+                "max_tokens": 300,
+                "system": sys,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64 } },
+                        { "type": "text", "text": user_prompt }
+                    ]
+                }]
+            });
+            let resp = ureq::post(self.endpoint)
+                .set("x-api-key", self.api_key)
+                .set("anthropic-version", "2023-06-01")
+                .set("Content-Type", "application/json")
+                .send_string(&payload.to_string())
+                .map_err(|e| e.to_string())?
+                .into_string()
+                .map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+            Ok(v["content"][0]["text"].as_str().unwrap_or("").to_string())
+        } else if self.provider == AiProvider::GoogleAIStudio {
+            let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent", self.model);
+            let payload = serde_json::json!({
+                "systemInstruction": { "parts": [{ "text": sys }] },
+                "generationConfig": { "responseMimeType": "application/json" },
+                "contents": [{
+                    "parts": [
+                        { "inline_data": { "mime_type": "image/png", "data": b64 } },
+                        { "text": user_prompt }
+                    ]
+                }]
+            });
+            let resp = ureq::post(&url)
+                .set("x-goog-api-key", self.api_key)
+                .set("Content-Type", "application/json")
+                .send_string(&payload.to_string())
+                .map_err(|e| e.to_string())?
+                .into_string()
+                .map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+            Ok(v["candidates"][0]["content"]["parts"][0]["text"].as_str().unwrap_or("").to_string())
+        } else {
+            let payload = serde_json::json!({
+                "model": self.model,
+                "max_tokens": 300,
+                "messages": [
+                    { "role": "system", "content": sys },
+                    {
+                        "role": "user",
+                        "content": [
+                            { "type": "text", "text": user_prompt },
+                            { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{b64}") } }
+                        ]
+                    }
+                ]
+            });
+            let mut req = ureq::post(self.endpoint).set("Content-Type", "application/json");
+            if !self.api_key.is_empty() {
+                req = req.set("Authorization", &format!("Bearer {}", self.api_key));
+            }
+            let resp = req.send_string(&payload.to_string()).map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
+            Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string())
+        }
+    }
+}
+
+struct EnigoExecutor;
+
+impl EnigoExecutor {
+    fn glide_mouse(enigo: &mut Enigo, tx: i32, ty: i32) {
+        if let Ok((sx, sy)) = enigo.location() {
+            for step in 1..=15 {
+                let t = step as f32 / 15.0;
+                let cx = sx + ((tx - sx) as f32 * t) as i32;
+                let cy = sy + ((ty - sy) as f32 * t) as i32;
+                let _ = enigo.move_mouse(cx, cy, Coordinate::Abs);
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+        } else {
+            let _ = enigo.move_mouse(tx, ty, Coordinate::Abs);
+        }
+    }
+}
+
+impl ActionExecutor for EnigoExecutor {
+    fn execute(&mut self, action: &commands::DesktopAction) -> Result<String, String> {
+        let mut enigo = Enigo::new(&Settings::default()).map_err(|err| format!("Enigo error: {err:?}"))?;
+        match action {
+            commands::DesktopAction::OpenUrl { url } => {
+                let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                Ok(format!("Opened {url}"))
+            }
+            commands::DesktopAction::Open { app } => {
+                let resolved = commands::resolve_app_alias(app);
+                let _ = std::process::Command::new("cmd").args(["/C", "start", "", resolved]).spawn();
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                if resolved.eq_ignore_ascii_case("notepad.exe") {
+                    let _ = std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-Command", "(New-Object -ComObject WScript.Shell).AppActivate('Notepad')"])
+                        .output();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                Ok(format!("Opened {resolved}"))
+            }
+            commands::DesktopAction::Click { x, y } => {
+                Self::glide_mouse(&mut enigo, *x, *y);
+                let _ = enigo.button(Button::Left, Direction::Click);
+                Ok(format!("Clicked ({x}, {y})"))
+            }
+            commands::DesktopAction::DoubleClick { x, y } => {
+                Self::glide_mouse(&mut enigo, *x, *y);
+                let _ = enigo.button(Button::Left, Direction::Click);
+                let _ = enigo.button(Button::Left, Direction::Click);
+                Ok(format!("Double-clicked ({x}, {y})"))
+            }
+            commands::DesktopAction::RightClick { x, y } => {
+                Self::glide_mouse(&mut enigo, *x, *y);
+                let _ = enigo.button(Button::Right, Direction::Click);
+                Ok(format!("Right-clicked ({x}, {y})"))
+            }
+            commands::DesktopAction::Scroll { dy } => {
+                let _ = enigo.scroll(*dy, enigo::Axis::Vertical);
+                Ok(format!("Scrolled ({dy})"))
+            }
+            commands::DesktopAction::Type { text } => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let escaped = text.replace('\'', "''");
+                let _ = std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-Command", &format!("Set-Clipboard -Value '{escaped}'")])
+                    .output();
+                let _ = enigo.key(Key::Control, Direction::Press);
+                let _ = enigo.key(Key::Unicode('v'), Direction::Click);
+                let _ = enigo.key(Key::Control, Direction::Release);
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                Ok(format!("Typed: {text}"))
+            }
+            commands::DesktopAction::Press { key } => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "enter" | "return" => { let _ = enigo.key(Key::Return, Direction::Click); }
+                    "tab" => { let _ = enigo.key(Key::Tab, Direction::Click); }
+                    "escape" | "esc" => { let _ = enigo.key(Key::Escape, Direction::Click); }
+                    "backspace" => { let _ = enigo.key(Key::Backspace, Direction::Click); }
+                    "space" => { let _ = enigo.key(Key::Space, Direction::Click); }
+                    "ctrl+s" => {
+                        let _ = enigo.key(Key::Control, Direction::Press);
+                        let _ = enigo.key(Key::Unicode('s'), Direction::Click);
+                        let _ = enigo.key(Key::Control, Direction::Release);
+                    }
+                    "alt+y" => {
+                        let _ = enigo.key(Key::Alt, Direction::Press);
+                        let _ = enigo.key(Key::Unicode('y'), Direction::Click);
+                        let _ = enigo.key(Key::Alt, Direction::Release);
+                    }
+                    "left" => { let _ = enigo.key(Key::LeftArrow, Direction::Click); }
+                    "right" => { let _ = enigo.key(Key::RightArrow, Direction::Click); }
+                    _ => {}
+                }
+                Ok(format!("Pressed {key}"))
+            }
+            commands::DesktopAction::Wait { ms } => {
+                std::thread::sleep(std::time::Duration::from_millis(*ms));
+                Ok(format!("Waited {ms}ms"))
+            }
+            commands::DesktopAction::Done { message } => Ok(message.clone()),
+        }
+    }
+}
+
 fn execute_screen_agent(
     provider: AiProvider,
     endpoint: &str,
@@ -692,139 +910,14 @@ fn execute_screen_agent(
     model: &str,
     task: &str,
 ) -> Result<String, String> {
-    // 1. Capture primary screen
-    let screens = screenshots::Screen::all().map_err(|e| format!("Screen capture failed: {e}"))?;
-    let screen = screens.first().ok_or("No screen found")?;
-    let img = screen.capture().map_err(|e| format!("Capture error: {e}"))?;
-    let (w, h) = (img.width(), img.height());
-    let mut png_bytes = Vec::new();
-    let rgba = image::RgbaImage::from_raw(w, h, img.into_raw())
-        .ok_or("Failed to build image buffer")?;
-    image::DynamicImage::ImageRgba8(rgba)
-        .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-        .map_err(|e| format!("PNG encode error: {e}"))?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
-
-    let sys = format!(
-        "You are ClaudeSky, a desktop AI agent on Windows ({w}x{h} screen). Look at the screenshot and reply with ONLY a JSON object for the next step: \
-        {{\"action\":\"click\",\"x\":500,\"y\":300}} | {{\"action\":\"double_click\",\"x\":500,\"y\":300}} | {{\"action\":\"type\",\"text\":\"hello\"}} | {{\"action\":\"key\",\"key\":\"enter\"}} | {{\"action\":\"done\",\"message\":\"summary\"}}."
-    );
-
-    // 2. Call AI Provider
-    let reply_text = if provider == AiProvider::Anthropic {
-        let payload = serde_json::json!({
-            "model": model,
-            "max_tokens": 300,
-            "system": sys,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64 } },
-                    { "type": "text", "text": task }
-                ]
-            }]
-        });
-        let resp = ureq::post(endpoint)
-            .set("x-api-key", api_key)
-            .set("anthropic-version", "2023-06-01")
-            .set("Content-Type", "application/json")
-            .send_string(&payload.to_string())
-            .map_err(|e| e.to_string())?
-            .into_string()
-            .map_err(|e| e.to_string())?;
-        let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
-        v["content"][0]["text"].as_str().unwrap_or("").to_string()
-    } else if provider == AiProvider::GoogleAIStudio {
-        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
-        let payload = serde_json::json!({
-            "systemInstruction": { "parts": [{ "text": &sys }] },
-            "contents": [{
-                "parts": [
-                    { "inline_data": { "mime_type": "image/png", "data": b64 } },
-                    { "text": task }
-                ]
-            }]
-        });
-        let resp = ureq::post(&url)
-            .set("x-goog-api-key", api_key)
-            .set("Content-Type", "application/json")
-            .send_string(&payload.to_string())
-            .map_err(|e| e.to_string())?
-            .into_string()
-            .map_err(|e| e.to_string())?;
-        let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
-        v["candidates"][0]["content"]["parts"][0]["text"].as_str().unwrap_or("").to_string()
-    } else {
-        let payload = serde_json::json!({
-            "model": model,
-            "max_tokens": 300,
-            "messages": [
-                { "role": "system", "content": sys },
-                {
-                    "role": "user",
-                    "content": [
-                        { "type": "text", "text": task },
-                        { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{b64}") } }
-                    ]
-                }
-            ]
-        });
-        let mut req = ureq::post(endpoint).set("Content-Type", "application/json");
-        if !api_key.is_empty() {
-            req = req.set("Authorization", &format!("Bearer {api_key}"));
-        }
-        let resp = req.send_string(&payload.to_string()).map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
-        let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
-        v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string()
+    let mut backend = LiveBackend {
+        provider,
+        endpoint,
+        api_key,
+        model,
     };
-
-    // 3. Execute Mouse / Keyboard action via Enigo
-    if let (Some(s), Some(e)) = (reply_text.find('{'), reply_text.rfind('}')) {
-        if let Ok(act) = serde_json::from_str::<serde_json::Value>(&reply_text[s..=e]) {
-            let mut enigo = Enigo::new(&Settings::default()).map_err(|err| format!("Enigo error: {err:?}"))?;
-            match act["action"].as_str().unwrap_or("") {
-                "open_url" => {
-                    let url = act["url"].as_str().unwrap_or("https://www.google.com");
-                    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
-                    return Ok(format!("Opened {url}"));
-                }
-                "click" => {
-                    let tx = act["x"].as_i64().unwrap_or(0) as i32;
-                    let ty = act["y"].as_i64().unwrap_or(0) as i32;
-                    if let Ok((sx, sy)) = enigo.location() {
-                        for step in 1..=15 {
-                            let t = step as f32 / 15.0;
-                            let cx = sx + ((tx - sx) as f32 * t) as i32;
-                            let cy = sy + ((ty - sy) as f32 * t) as i32;
-                            let _ = enigo.move_mouse(cx, cy, Coordinate::Abs);
-                            std::thread::sleep(std::time::Duration::from_millis(12));
-                        }
-                    } else {
-                        let _ = enigo.move_mouse(tx, ty, Coordinate::Abs);
-                    }
-                    let _ = enigo.button(Button::Left, Direction::Click);
-                    return Ok(format!("Clicked ({tx}, {ty})"));
-                }
-                "type" => {
-                    let txt = act["text"].as_str().unwrap_or("");
-                    let _ = enigo.text(txt);
-                    return Ok(format!("Typed: {txt}"));
-                }
-                "key" => {
-                    if act["key"].as_str() == Some("enter") {
-                        let _ = enigo.key(Key::Return, Direction::Click);
-                    }
-                    return Ok("Pressed key".to_string());
-                }
-                "done" => {
-                    return Ok(format!("Done: {}", act["message"].as_str().unwrap_or("Completed")));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    Ok(if reply_text.is_empty() { "Done".to_string() } else { reply_text.chars().take(60).collect() })
+    let mut executor = EnigoExecutor;
+    run_agent_loop(task, &mut backend, &mut executor, 20)
 }
 
 fn main() -> eframe::Result<()> {
@@ -842,4 +935,39 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|_cc| Ok(Box::new(ClaudeSkyApp::default()))),
     )
+}
+
+#[cfg(test)]
+mod e2e_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn live_google_ai_studio_notepad_and_youtube() {
+        if std::env::var("GEMINI_API_KEY").is_err() {
+            if let Ok(contents) = std::fs::read_to_string(".env") {
+                for line in contents.lines() {
+                    if let Some((k, v)) = line.split_once('=') {
+                        if k.trim() == "GEMINI_API_KEY" {
+                            std::env::set_var("GEMINI_API_KEY", v.trim());
+                        }
+                    }
+                }
+            }
+        }
+        let key = std::env::var("GEMINI_API_KEY").expect("GEMINI_API_KEY must be set in env or .env");
+        let model = "gemini-3.1-flash-lite-preview";
+        let endpoint = AiProvider::GoogleAIStudio.default_endpoint();
+
+        println!("=== Test 1: Open Notepad & write Shakespeare poem ===");
+        let res1 = execute_screen_agent(
+            AiProvider::GoogleAIStudio,
+            endpoint,
+            &key,
+            model,
+            "Open Notepad, type a short 2-line Shakespeare poem, press ctrl+s, type D:\\claudesky\\shakespeare_test.txt, and press enter to save, then finish.",
+        );
+        println!("Result 1: {:?}", res1);
+        assert!(res1.is_ok(), "Test 1 failed: {:?}", res1);
+    }
 }
