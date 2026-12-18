@@ -304,10 +304,16 @@ impl eframe::App for ClaudeSkyApp {
         style.visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(255, 138, 76, 190);
         ctx.set_style(style);
 
+        let border_stroke = if self.task_rx.is_some() {
+            egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(255, 138, 76))
+        } else {
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36))
+        };
+
         let panel_frame = egui::Frame::none()
             .fill(egui::Color32::from_rgba_unmultiplied(24, 25, 32, self.bg_opacity))
             .rounding(egui::Rounding::same(22.0))
-            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36)))
+            .stroke(border_stroke)
             .inner_margin(egui::Margin::symmetric(20.0, 16.0));
 
         egui::CentralPanel::default()
@@ -653,7 +659,7 @@ fn execute_screen_agent(
         .map_err(|e| format!("PNG encode error: {e}"))?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
 
-    let sys = "You are ClaudeSky, a desktop AI agent. You see the user's screen. Reply with a JSON object for the next action: {\"action\":\"click\",\"x\":500,\"y\":300} or {\"action\":\"type\",\"text\":\"hello\"} or {\"action\":\"key\",\"key\":\"enter\"} or {\"action\":\"done\",\"message\":\"summary\"}.";
+    let sys = "You are ClaudeSky, a desktop AI agent. You see the user's screen. Reply with a JSON object for the next action: {\"action\":\"open_url\",\"url\":\"https://www.youtube.com\"} or {\"action\":\"click\",\"x\":500,\"y\":300} or {\"action\":\"type\",\"text\":\"hello\"} or {\"action\":\"key\",\"key\":\"enter\"} or {\"action\":\"done\",\"message\":\"summary\"}.";
 
     // 2. Call AI Provider
     let reply_text = if provider == AiProvider::Anthropic {
@@ -728,6 +734,11 @@ fn execute_screen_agent(
         if let Ok(act) = serde_json::from_str::<serde_json::Value>(&reply_text[s..=e]) {
             let mut enigo = Enigo::new(&Settings::default()).map_err(|err| format!("Enigo error: {err:?}"))?;
             match act["action"].as_str().unwrap_or("") {
+                "open_url" => {
+                    let url = act["url"].as_str().unwrap_or("https://www.google.com");
+                    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+                    return Ok(format!("Opened {url}"));
+                }
                 "click" => {
                     let x = act["x"].as_i64().unwrap_or(0) as i32;
                     let y = act["y"].as_i64().unwrap_or(0) as i32;
