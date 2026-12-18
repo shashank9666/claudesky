@@ -481,22 +481,7 @@ impl eframe::App for ClaudeSkyApp {
                             if ui.small_button("Right").clicked() { self.snap_to(ctx, "right"); }
                         });
 
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for (st, name) in [
-                                (MascotState::Idle, "Idle"),
-                                (MascotState::Walk, "Walk"),
-                                (MascotState::Thinking, "Think"),
-                                (MascotState::Wave, "Wave"),
-                                (MascotState::Happy, "Happy"),
-                            ] {
-                                if ui.selectable_label(self.state == st, name).clicked() {
-                                    self.state = st;
-                                }
-                            }
-                        });
-
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.prompt)
