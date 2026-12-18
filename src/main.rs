@@ -116,6 +116,8 @@ struct ClaudeSkyApp {
     pip_compact: bool,
     show_settings: bool,
     time: f32,
+    yaw: f32,
+    pitch: f32,
     bg_opacity: u8,
     always_on_top: bool,
     // AI Provider Config
@@ -139,6 +141,8 @@ impl Default for ClaudeSkyApp {
             pip_compact: false,
             show_settings: false,
             time: 0.0,
+            yaw: 0.35,
+            pitch: 0.20,
             bg_opacity: 235,
             always_on_top: true,
             provider: AiProvider::Anthropic,
@@ -207,11 +211,22 @@ impl eframe::App for ClaudeSkyApp {
         }
         ctx.request_repaint();
 
+        let mut style = (*ctx.style()).clone();
+        style.spacing.item_spacing = egui::vec2(8.0, 10.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.visuals.widgets.inactive.rounding = egui::Rounding::same(10.0);
+        style.visuals.widgets.hovered.rounding = egui::Rounding::same(10.0);
+        style.visuals.widgets.active.rounding = egui::Rounding::same(10.0);
+        style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16);
+        style.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 32);
+        style.visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(255, 138, 76, 190);
+        ctx.set_style(style);
+
         let panel_frame = egui::Frame::none()
-            .fill(egui::Color32::from_rgba_unmultiplied(20, 20, 25, self.bg_opacity))
-            .rounding(egui::Rounding::same(16.0))
-            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 130, 50, 140)))
-            .inner_margin(egui::Margin::same(14.0));
+            .fill(egui::Color32::from_rgba_unmultiplied(24, 25, 32, self.bg_opacity.min(205)))
+            .rounding(egui::Rounding::same(22.0))
+            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36)))
+            .inner_margin(egui::Margin::symmetric(20.0, 16.0));
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
@@ -340,6 +355,18 @@ impl eframe::App for ClaudeSkyApp {
                         return;
                     }
 
+                    // 3D Mascot Viewport (drag to orbit)
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 130.0),
+                        egui::Sense::drag(),
+                    );
+                    if resp.dragged() {
+                        let delta = resp.drag_delta();
+                        self.yaw += delta.x * 0.012;
+                        self.pitch = (self.pitch + delta.y * 0.012).clamp(-0.6, 0.8);
+                    }
+                    draw_3d_claude_mascot(ui.painter(), rect, self.time, self.state, self.yaw, self.pitch, 44.0);
+
                     // Status & Active Model
                     ui.label(
                         egui::RichText::new(format!("{} • {}", self.state.label(), self.status_text))
@@ -381,8 +408,17 @@ impl eframe::App for ClaudeSkyApp {
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.prompt)
                                     .hint_text("Ask ClaudeSky to do a task...")
-                                    .desired_width(ui.available_width() - 52.0),
+                                    .desired_width(ui.available_width() - 98.0),
                             );
+                            if ui.button("Voice").clicked() {
+                                self.state = MascotState::Thinking;
+                                self.status_text = "Listening (Voice)...".to_string();
+                                thread::spawn(|| {
+                                    let _ = std::process::Command::new("powershell")
+                                        .args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak('ClaudeSky is listening')"])
+                                        .output();
+                                });
+                            }
                             let send = ui.button("Run").clicked()
                                 || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                             if send && !self.prompt.trim().is_empty() {
@@ -449,10 +485,77 @@ fn fetch_provider_models(provider: AiProvider, endpoint: &str, api_key: &str) ->
     Ok(models)
 }
 
+#[derive(Clone, Copy)]
+struct Vec3 { x: f32, y: f32, z: f32 }
+impl Vec3 {
+    fn new(x: f32, y: f32, z: f32) -> Self { Self { x, y, z } }
+    fn add(self, o: Self) -> Self { Self::new(self.x + o.x, self.y + o.y, self.z + o.z) }
+    fn sub(self, o: Self) -> Self { Self::new(self.x - o.x, self.y - o.y, self.z - o.z) }
+    fn dot(self, o: Self) -> f32 { self.x * o.x + self.y * o.y + self.z * o.z }
+    fn cross(self, o: Self) -> Self { Self::new(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x) }
+    fn norm(self) -> Self { let l = (self.x * self.x + self.y * self.y + self.z * self.z).sqrt().max(1e-6); Self::new(self.x / l, self.y / l, self.z / l) }
+    fn rot_y(self, a: f32) -> Self { let (s, c) = a.sin_cos(); Self::new(self.x * c + self.z * s, self.y, -self.x * s + self.z * c) }
+    fn rot_x(self, a: f32) -> Self { let (s, c) = a.sin_cos(); Self::new(self.x, self.y * c - self.z * s, self.y * s + self.z * c) }
+}
+
+fn push_box(faces: &mut Vec<(f32, [egui::Pos2; 4], egui::Color32)>, center: Vec3, half: Vec3, base_color: [u8; 3], yaw: f32, pitch: f32, screen_center: egui::Pos2, scale: f32) {
+    let verts = [
+        Vec3::new(-half.x, -half.y, -half.z), Vec3::new(half.x, -half.y, -half.z),
+        Vec3::new(half.x, half.y, -half.z), Vec3::new(-half.x, half.y, -half.z),
+        Vec3::new(-half.x, -half.y, half.z), Vec3::new(half.x, -half.y, half.z),
+        Vec3::new(half.x, half.y, half.z), Vec3::new(-half.x, half.y, half.z),
+    ];
+    let quads = [[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[3,2,6,7],[4,5,1,0]];
+    let light_dir = Vec3::new(0.45, 0.75, 0.55).norm();
+    let transformed: Vec<Vec3> = verts.iter().map(|v| v.add(center).rot_y(yaw).rot_x(pitch)).collect();
+    for q in quads {
+        let (v0, v1, v2, v3) = (transformed[q[0]], transformed[q[1]], transformed[q[2]], transformed[q[3]]);
+        let normal = v1.sub(v0).cross(v2.sub(v0)).norm();
+        if normal.z <= 0.0 { continue; }
+        let shade = 0.42 + 0.58 * normal.dot(light_dir).max(0.0);
+        let col = egui::Color32::from_rgb((base_color[0] as f32 * shade).min(255.0) as u8, (base_color[1] as f32 * shade).min(255.0) as u8, (base_color[2] as f32 * shade).min(255.0) as u8);
+        let depth = (v0.z + v1.z + v2.z + v3.z) * 0.25;
+        let proj = |v: Vec3| { let p = 4.2 / (4.2 - v.z); egui::pos2(screen_center.x + v.x * scale * p, screen_center.y - v.y * scale * p) };
+        faces.push((depth, [proj(v0), proj(v1), proj(v2), proj(v3)], col));
+    }
+}
+
+fn draw_3d_claude_mascot(painter: &egui::Painter, rect: egui::Rect, t: f32, state: MascotState, yaw: f32, pitch: f32, scale: f32) {
+    let center = rect.center();
+    let (bob_y, anim_yaw, leg_phase, eye_sy) = match state {
+        MascotState::Idle => ((t * 2.5).sin() * 0.04, 0.0, 0.0, if (t % 4.0) > 3.85 { 0.15 } else { 1.0 }),
+        MascotState::Walk => ((t * 8.0).sin().abs() * 0.07, (t * 8.0).sin() * 0.08, (t * 8.0).sin(), 1.0),
+        MascotState::Thinking => ((t * 3.0).sin() * 0.03, -0.18, 0.0, 0.85),
+        MascotState::Wave => ((t * 4.0).sin() * 0.04, -0.12, 0.0, 1.0),
+        MascotState::Happy => ((t * 10.0).sin().abs() * 0.14, (t * 5.0).sin() * 0.25, (t * 10.0).sin(), 0.55),
+    };
+    let y_ang = yaw + anim_yaw;
+    let orange = [245, 112, 36];
+    let eye_col = [26, 26, 30];
+    let mut faces = Vec::new();
+    for &lz in &[-0.24_f32, 0.24_f32] {
+        for (ix, &lx) in [-0.62_f32, -0.21_f32, 0.21_f32, 0.62_f32].iter().enumerate() {
+            let step = if (ix + if lz > 0.0 { 1 } else { 0 }) % 2 == 0 { leg_phase * 0.12 } else { -leg_phase * 0.12 };
+            push_box(&mut faces, Vec3::new(lx, -0.68 + step.max(0.0), lz), Vec3::new(0.11, 0.22, 0.11), orange, y_ang, pitch, center, scale);
+        }
+    }
+    push_box(&mut faces, Vec3::new(0.0, bob_y, 0.0), Vec3::new(0.90, 0.56, 0.46), orange, y_ang, pitch, center, scale);
+    let wave_y = if state == MascotState::Wave { (t * 10.0).sin() * 0.16 + 0.12 } else { 0.0 };
+    push_box(&mut faces, Vec3::new(-1.02, bob_y - 0.04, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale);
+    push_box(&mut faces, Vec3::new(1.02, bob_y - 0.04 + wave_y, 0.0), Vec3::new(0.14, 0.20, 0.18), orange, y_ang, pitch, center, scale);
+    for &ex in &[-0.42_f32, 0.42_f32] {
+        push_box(&mut faces, Vec3::new(ex, bob_y + 0.06, 0.48), Vec3::new(0.07, 0.13 * eye_sy, 0.04), eye_col, y_ang, pitch, center, scale);
+    }
+    faces.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    for (_d, pts, col) in faces {
+        painter.add(egui::Shape::convex_polygon(pts.to_vec(), col, egui::Stroke::NONE));
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([360.0, 320.0])
+            .with_inner_size([360.0, 420.0])
             .with_always_on_top()
             .with_transparent(true)
             .with_decorations(false),
